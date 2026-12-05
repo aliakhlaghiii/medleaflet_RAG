@@ -1,7 +1,19 @@
+import json
+from pathlib import Path
+
 import pymupdf
 
-with pymupdf.open("data/raw/ozempic.pdf") as document:
-    for page_number, page in enumerate(document, start=1):
-        text = page.get_text()
-        print(f"\n--- Page {page_number} ---")
-        print(text)
+pdf_path = Path("data/raw/ozempic.pdf")
+output_path = Path("data/processed/ozempic.jsonl")
+output_path.parent.mkdir(parents=True, exist_ok=True)
+
+with pymupdf.open(pdf_path) as document:
+    with output_path.open("w", encoding="utf-8") as output_file:
+        for page_number, page in enumerate(document, start=1):
+            record = {
+                "page": page_number,
+                "text": page.get_text().strip(),
+            }
+            output_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+print(f"Saved extracted pages to {output_path}")
