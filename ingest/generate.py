@@ -6,22 +6,67 @@ OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 MODEL_NAME = "qwen2.5:1.5b-instruct-q4_K_M"
 
 NO_EVIDENCE = "I couldn't find enough information in the indexed leaflet."
-INVALID_RESPONSE = "I couldn't produce an answer with a valid source."
+INVALID_RESPONSE = "I couldn't produce an answer with verified excerpts."
+CLARIFICATION = "Which product form are you asking about?"
 
 SYSTEM_PROMPT = """
-Answer using only the supplied excerpts. Include only details relevant to the question.
-Do not add disposal instructions to a storage answer. Do not recommend a personal dose.
-Keep instructions for different product forms separate.
+Select verbatim excerpts that answer the question.
+Copy complete sentences or paragraphs, along with their relevant conditions.
+Preserve amounts, units, time limits, and exceptions.
+Include all relevant conditions, even when they are in different paragraphs.
+Keep product forms separate. Do not select text for a different product form.
+Do not include unrelated text or recommend a personal dose.
 
-Return a JSON object with status, sentences, and source_ids.
-- answered: Write one or two short sentences, one sentence per list item.
-  Include the IDs of the excerpts that support the answer.
-- clarification: Ask one short question if the product form is unclear
-  and it changes the answer. Leave source_ids empty.
-- insufficient_evidence: Leave sentences and source_ids empty.
-
-Use only source IDs supplied in the excerpts.
+Return a JSON object with status and quotes.
+- answered: Include one or more objects with source_id and quote.
+- clarification: Use this if the product form is unclear and changes the answer.
+  Return an empty quotes list.
+- insufficient_evidence: Use this if the excerpts do not answer the question.
+  Return an empty quotes list.
 """
+
+
+def normalize_whitespace(text):
+    return " ".join(text.split())
+
+
+def render_answer(answer, sources):
+    if not isinstance(answer, dict):
+        return INVALID_RESPONSE
+
+    status = answer.get("status")
+    quotes = answer.get("quotes")
+
+    if status == "insufficient_evidence" and quotes == []:
+        return NO_EVIDENCE
+    if status == "clarification" and quotes == []:
+        return CLARIFICATION
+    if status != "answered" or not isinstance(quotes, list) or not quotes:
+        return INVALID_RESPONSE
+
+    lines = []
+    for item in quotes:
+        if not isinstance(item, dict):
+            return INVALID_RESPONSE
+
+        source_id = item.get("source_id")
+        quote = item.get("quote")
+        if not isinstance(source_id, str) or source_id not in sources:
+            return INVALID_RESPONSE
+        if not isinstance(quote, str):
+            return INVALID_RESPONSE
+
+        chunk = sources[source_id]
+        quote = normalize_whitespace(quote)
+        source_text = normalize_whitespace(chunk["text"])
+
+        if not quote or quote not in source_text:
+            return INVALID_RESPONSE
+
+        pages = ", ".join(str(page) for page in chunk["pages"])
+        lines.append(f"- “{quote}” ({chunk['source']}, page(s) {pages})")
+
+    return "\n".join(dict.fromkeys(lines))
 
 
 def generate_answer(question, chunks):
@@ -47,17 +92,23 @@ def generate_answer(question, chunks):
                     "type": "string",
                     "enum": ["answered", "clarification", "insufficient_evidence"],
                 },
-                "sentences": {
+                "quotes": {
                     "type": "array",
-                    "items": {"type": "string"},
-                    "maxItems": 2,
-                },
-                "source_ids": {
-                    "type": "array",
-                    "items": {"type": "string", "enum": list(sources)},
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "source_id": {
+                                "type": "string",
+                                "enum": list(sources),
+                            },
+                            "quote": {"type": "string"},
+                        },
+                        "required": ["source_id", "quote"],
+                        "additionalProperties": False,
+                    },
                 },
             },
-            "required": ["status", "sentences", "source_ids"],
+            "required": ["status", "quotes"],
             "additionalProperties": False,
         },
         "messages": [
@@ -85,36 +136,4 @@ def generate_answer(question, chunks):
     except (json.JSONDecodeError, KeyError, TypeError):
         return INVALID_RESPONSE
 
-    if not isinstance(answer, dict):
-        return INVALID_RESPONSE
-
-    status = answer.get("status")
-    if status == "insufficient_evidence":
-        return NO_EVIDENCE
-
-    sentences = answer.get("sentences")
-    if not isinstance(sentences, list) or not 1 <= len(sentences) <= 2:
-        return INVALID_RESPONSE
-    if not all(isinstance(sentence, str) and sentence.strip() for sentence in sentences):
-        return INVALID_RESPONSE
-
-    text = " ".join(dict.fromkeys(sentence.strip() for sentence in sentences))
-
-    if status == "clarification":
-        return text if len(sentences) == 1 else INVALID_RESPONSE
-
-    source_ids = answer.get("source_ids")
-    if status != "answered" or not isinstance(source_ids, list) or not source_ids:
-        return INVALID_RESPONSE
-    if not all(isinstance(source_id, str) and source_id in sources for source_id in source_ids):
-        return INVALID_RESPONSE
-
-    citations = []
-    for source_id in dict.fromkeys(source_ids):
-        chunk = sources[source_id]
-        pages = ", ".join(str(page) for page in chunk["pages"])
-        citation = f"{chunk['source']}, page(s) {pages}"
-        if citation not in citations:
-            citations.append(citation)
-
-    return f"{text}\nSource: {' | '.join(citations)}"
+    return render_answer(answer, sources)
