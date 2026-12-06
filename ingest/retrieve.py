@@ -6,8 +6,7 @@ from sentence_transformers import SentenceTransformer
 
 embeddings_path = Path("data/processed/ozempic_embeddings.jsonl")
 model_name = "sentence-transformers/all-MiniLM-L6-v2"
-question = "How should the Ozempic pre-filled syringe be stored?"
-
+question = "how should the Ozempic pre-filled syringe be stored?"
 with embeddings_path.open(encoding="utf-8") as embeddings_file:
     records = [json.loads(line) for line in embeddings_file]
 
